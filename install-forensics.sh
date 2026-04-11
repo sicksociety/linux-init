@@ -9,11 +9,12 @@ echo ""
 if ! command -v conda &> /dev/null; then
     echo "Error: Conda is not installed or not in PATH"
     echo "Please run init.sh first or install Miniconda manually"
+    echo "Expected location: /opt/miniconda3"
     exit 1
 fi
 
 # Initialize conda for bash if not already done
-eval "$(conda shell.bash hook)" 2>/dev/null || true
+eval "$(/opt/miniconda3/bin/conda shell.bash hook)" 2>/dev/null || true
 
 # Accept conda Terms of Service
 echo "Accepting conda Terms of Service..."
@@ -38,7 +39,7 @@ if [ ! -d "/tools/volatility3" ]; then
     conda create -n vol3 python=3.11 -y
     
     # Activate and install dependencies
-    eval "$(conda shell.bash hook)"
+    eval "$(/opt/miniconda3/bin/conda shell.bash hook)"
     conda activate vol3
     
     # Install volatility3 with all dependencies
@@ -62,7 +63,7 @@ if [ ! -d "/tools/volatility2" ]; then
     conda create -n vol2 python=2.7 -y
     
     # Activate and install dependencies
-    eval "$(conda shell.bash hook)"
+    eval "$(/opt/miniconda3/bin/conda shell.bash hook)"
     conda activate vol2
     
     # Install dependencies for vol2 (only the essential ones that work with Python 2.7)
@@ -118,8 +119,8 @@ if ! grep -q "# Forensics Tools Aliases" ~/.bashrc; then
     cat >> ~/.bashrc << 'EOF'
 
 # Forensics Tools Aliases
-alias vol3='eval "$(conda shell.bash hook)" && conda activate vol3 && vol'
-alias vol2='eval "$(conda shell.bash hook)" && conda activate vol2 && python /tools/volatility2/vol.py'
+alias vol3='eval "$(/opt/miniconda3/bin/conda shell.bash hook)" && conda activate vol3 && vol'
+alias vol2='eval "$(/opt/miniconda3/bin/conda shell.bash hook)" && conda activate vol2 && python /tools/volatility2/vol.py'
 alias chainsaw='/tools/chainsaw/chainsaw'
 
 # Helper to deactivate conda after vol usage
@@ -136,7 +137,7 @@ echo "[6/6] Creating wrapper scripts..."
 # Vol3 wrapper
 cat > /tools/vol3.sh << 'EOF'
 #!/bin/bash
-eval "$(conda shell.bash hook)"
+eval "$(/opt/miniconda3/bin/conda shell.bash hook)"
 conda activate vol3
 vol "$@"
 EXITCODE=$?
@@ -148,7 +149,7 @@ chmod +x /tools/vol3.sh
 # Vol2 wrapper
 cat > /tools/vol2.sh << 'EOF'
 #!/bin/bash
-eval "$(conda shell.bash hook)"
+eval "$(/opt/miniconda3/bin/conda shell.bash hook)"
 conda activate vol2
 python /tools/volatility2/vol.py "$@"
 EXITCODE=$?
