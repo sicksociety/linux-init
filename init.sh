@@ -382,7 +382,7 @@ fi
 
 # ------------------------------ [8] TPM --------------------------------------
 step "Installing Tmux Plugin Manager..."
-TPM_DIR="$ACTUAL_HOME/.config/tmux/plugins/tpm"
+TPM_DIR="$ACTUAL_HOME/.config/tpm/plugins/tpm"
 as_user mkdir -p "$(dirname "$TPM_DIR")"
 if [[ ! -d "$TPM_DIR" ]]; then
   as_user git clone --depth 1 https://github.com/tmux-plugins/tpm "$TPM_DIR"
