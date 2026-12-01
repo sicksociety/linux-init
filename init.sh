@@ -56,9 +56,7 @@ DOTFILES_REPO="https://github.com/sicksociety/dotfiles.git"
 #   "cargo|eza"
 #   "cmd|starship|starship|curl -fsSL https://starship.rs/install.sh | sh -s -- -y -b \"\$HOME/.local/bin\""
 DEPENDENCIES=(
-  "apt|btop"
-  "apt|bat"
-  "apt|tealdeer"
+  # "apt|htop"
 )
 
 usage() { sed -n '2,/^# ====.*$/{/^# ====/!p}' "$0" | sed 's/^# \{0,1\}//'; }
@@ -384,7 +382,8 @@ fi
 
 # ------------------------------ [8] TPM --------------------------------------
 step "Installing Tmux Plugin Manager..."
-TPM_DIR="$ACTUAL_HOME/.tmux/plugins/tpm"
+TPM_DIR="$ACTUAL_HOME/.config/tmux/plugins/tpm"
+as_user mkdir -p "$(dirname "$TPM_DIR")"
 if [[ ! -d "$TPM_DIR" ]]; then
   as_user git clone --depth 1 https://github.com/tmux-plugins/tpm "$TPM_DIR"
 else
