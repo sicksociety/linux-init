@@ -1,120 +1,286 @@
-#!/bin/bash
-set -e  # Exit on error
+#!/usr/bin/env bash
+# =============================================================================
+# init.sh - WSL2 / Ubuntu 26.04 LTS bootstrap
+#
+# Installs: base packages, Neovim (from apt), Oh My Posh,
+#           chezmoi (+ your dotfiles), TPM, Miniconda or Miniforge.
+#
+# Usage:  ./init.sh [options]
+#   --skip-upgrade            don't run apt full-upgrade
+#   --skip-conda              don't install conda
+#   --conda-flavor <name>     miniconda (default) | miniforge
+#   --skip-plugins            don't pre-install tmux / nvim plugins
+#   --dotfiles <url>          dotfiles repo (default: sicksociety/dotfiles)
+#   -h, --help                show this help
+#
+# Safe to re-run: every step checks current state first.
+# =============================================================================
+set -Eeuo pipefail
 
-# Check if running with sudo
-if [ "$EUID" -ne 0 ]; then 
-    echo "This script requires sudo privileges. Restarting with sudo..."
-    exec sudo -E bash "$0" "$@"
+ORIG_ARGS=("$@")
+
+# ----------------------------- defaults / flags ------------------------------
+SKIP_UPGRADE=0
+SKIP_CONDA=0
+SKIP_PLUGINS=0
+CONDA_FLAVOR="miniconda"
+DOTFILES_REPO="https://github.com/sicksociety/dotfiles.git"
+
+usage() { sed -n '2,/^# ====.*$/{/^# ====/!p}' "$0" | sed 's/^# \{0,1\}//'; }
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --skip-upgrade) SKIP_UPGRADE=1 ;;
+        --skip-conda)   SKIP_CONDA=1 ;;
+        --skip-plugins) SKIP_PLUGINS=1 ;;
+        --conda-flavor) CONDA_FLAVOR="${2:?--conda-flavor needs a value}"; shift ;;
+        --dotfiles)     DOTFILES_REPO="${2:?--dotfiles needs a URL}"; shift ;;
+        -h|--help)      usage; exit 0 ;;
+        *) echo "Unknown option: $1" >&2; usage; exit 1 ;;
+    esac
+    shift
+done
+
+[[ "$CONDA_FLAVOR" =~ ^(miniconda|miniforge)$ ]] || { echo "Invalid --conda-flavor: $CONDA_FLAVOR" >&2; exit 1; }
+
+# ------------------------------ escalate to root -----------------------------
+# No `sudo -E` needed: we only rely on SUDO_USER, and avoiding -E keeps this
+# working with both classic sudo and sudo-rs.
+if [[ $EUID -ne 0 ]]; then
+    echo "This script needs root privileges. Re-running with sudo..."
+    exec sudo bash "$0" "${ORIG_ARGS[@]}"
 fi
 
-# Get the actual user (not root when using sudo)
-ACTUAL_USER=${SUDO_USER:-$USER}
-ACTUAL_HOME=$(eval echo ~$ACTUAL_USER)
+# ------------------------------ helpers --------------------------------------
+LOG_FILE="/var/log/linux-init.log"
+exec > >(tee -a "$LOG_FILE") 2>&1
+
+STEP=0
+TOTAL_STEPS=10
+step() { STEP=$((STEP + 1)); printf '\n[%d/%d] %s\n' "$STEP" "$TOTAL_STEPS" "$*"; }
+info() { printf '  - %s\n' "$*"; }
+warn() { printf '  ! WARNING: %s\n' "$*" >&2; }
+die()  { printf '  x ERROR: %s\n' "$*" >&2; exit 1; }
+
+trap 'rc=$?; printf "\n  x Failed (exit %s) at line %s: %s\n  Log: %s\n" "$rc" "$LINENO" "$BASH_COMMAND" "$LOG_FILE" >&2' ERR
+
+WORKDIR="$(mktemp -d)"
+trap 'rm -rf "$WORKDIR"' EXIT
+
+# ------------------------------ resolve user ---------------------------------
+ACTUAL_USER="${SUDO_USER:-}"
+if [[ -z "$ACTUAL_USER" || "$ACTUAL_USER" == "root" ]]; then
+    die "Run this as your normal user (it will call sudo itself), not as a root login."
+fi
+ACTUAL_HOME="$(getent passwd "$ACTUAL_USER" | cut -d: -f6)"
+[[ -d "$ACTUAL_HOME" ]] || die "Home directory for $ACTUAL_USER not found."
+ACTUAL_GROUP="$(id -gn "$ACTUAL_USER")"
+
+# Run a command as the real user with a sane HOME/PATH.
+as_user() {
+    runuser -u "$ACTUAL_USER" -- env HOME="$ACTUAL_HOME" \
+        PATH="$ACTUAL_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" "$@"
+}
+
+export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=a    # don't prompt about restarting services
 
 echo "=== WSL Configuration Recovery Script ==="
-echo "Running as: root (for user: $ACTUAL_USER)"
-echo "Starting installation..."
+echo "User: $ACTUAL_USER   Home: $ACTUAL_HOME   Log: $LOG_FILE"
 
-# Update system
-echo "[1/9] Updating system packages..."
-apt update && apt upgrade -y
-apt install -y unzip tmux git curl wget build-essential
+# ------------------------------ [1] preflight --------------------------------
+step "Preflight checks..."
 
-# Install Neovim
-echo "[2/9] Installing Neovim..."
-cd /tmp
-rm -f nvim-linux-x86_64.tar.gz
-curl -LO https://github.com/neovim/neovim/releases/latest/download/nvim-linux-x86_64.tar.gz
-rm -rf /opt/nvim-linux-x86_64
-tar -C /opt -xzf nvim-linux-x86_64.tar.gz
-rm nvim-linux-x86_64.tar.gz
-cd -
-
-# Add Neovim to PATH if not already present
-if ! grep -q "/opt/nvim-linux-x86_64/bin" $ACTUAL_HOME/.bashrc; then
-    echo 'export PATH="$PATH:/opt/nvim-linux-x86_64/bin"' >> $ACTUAL_HOME/.bashrc
-    chown $ACTUAL_USER:$ACTUAL_USER $ACTUAL_HOME/.bashrc
+# shellcheck disable=SC1091
+. /etc/os-release
+if [[ "${ID:-}" != "ubuntu" ]]; then
+    warn "Not Ubuntu (found: ${PRETTY_NAME:-unknown}); apt steps may fail."
+elif [[ "${VERSION_ID:-}" != "26.04" ]]; then
+    warn "Targeting Ubuntu 26.04 LTS, found ${VERSION_ID:-?}. Continuing anyway."
+else
+    info "Ubuntu 26.04 LTS detected"
 fi
 
-# Install Oh My Posh
-echo "[3/9] Installing Oh My Posh..."
-curl -s https://ohmyposh.dev/install.sh | bash -s -- -d /bin
-
-# Fix oh-my-posh cache permissions
-mkdir -p $ACTUAL_HOME/.cache/oh-my-posh
-chown -R $ACTUAL_USER:$ACTUAL_USER $ACTUAL_HOME/.cache
-
-# Install Chezmoi
-echo "[4/9] Installing Chezmoi..."
-if ! command -v chezmoi &> /dev/null; then
-    sudo -u $ACTUAL_USER sh -c "$(curl -fsLS get.chezmoi.io)" -- -b $ACTUAL_HOME/.local/bin
-    if ! grep -q "$ACTUAL_HOME/.local/bin" $ACTUAL_HOME/.bashrc; then
-        echo 'export PATH="$HOME/.local/bin:$PATH"' >> $ACTUAL_HOME/.bashrc
-        chown $ACTUAL_USER:$ACTUAL_USER $ACTUAL_HOME/.bashrc
+IS_WSL=0
+if grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; then
+    IS_WSL=1
+    info "Running inside WSL"
+    if ! grep -qsE '^\s*systemd\s*=\s*true' /etc/wsl.conf; then
+        warn "systemd is not enabled in /etc/wsl.conf (optional: add [boot] systemd=true, then 'wsl --shutdown')."
     fi
+fi
+
+case "$(uname -m)" in
+    x86_64)        CONDA_ARCH="x86_64"  ;;
+    aarch64|arm64) CONDA_ARCH="aarch64" ;;
+    *) die "Unsupported architecture: $(uname -m)" ;;
+esac
+
+curl -fsSI --max-time 15 https://github.com >/dev/null \
+    || die "No network access to github.com (check WSL networking / proxy / DNS)."
+info "Network OK"
+
+# ------------------------------ [2] apt --------------------------------------
+step "Updating system packages..."
+apt-get update
+if [[ $SKIP_UPGRADE -eq 0 ]]; then
+    apt-get -y -o Dpkg::Options::=--force-confold full-upgrade
 else
-    echo "Chezmoi already installed"
+    info "Skipping upgrade (--skip-upgrade)"
 fi
 
-# Apply dotfiles with Chezmoi
-echo "[5/9] Applying dotfiles with Chezmoi..."
-if [ ! -d "$ACTUAL_HOME/.local/share/chezmoi" ]; then
-    sudo -u $ACTUAL_USER $ACTUAL_HOME/.local/bin/chezmoi init --apply https://github.com/sicksociety/dotfiles.git
+apt-get install -y --no-install-recommends \
+    ca-certificates gnupg \
+    unzip zip tmux git curl wget build-essential \
+    ripgrep fd-find fzf jq tree locales
+
+# Neovim plugins (telescope etc.) expect `fd`; Ubuntu ships it as `fdfind`.
+as_user mkdir -p "$ACTUAL_HOME/.local/bin"
+if command -v fdfind >/dev/null; then
+    as_user ln -sf "$(command -v fdfind)" "$ACTUAL_HOME/.local/bin/fd"
+fi
+
+# UTF-8 locale (minimal WSL images often lack one)
+if ! locale -a 2>/dev/null | grep -qi '^en_US\.utf-\?8$'; then
+    locale-gen en_US.UTF-8 >/dev/null
+    update-locale LANG=en_US.UTF-8
+    info "Generated en_US.UTF-8 locale"
+fi
+
+apt-get -y autoremove
+
+# ------------------------------ [3] Neovim -----------------------------------
+step "Installing Neovim (apt)..."
+
+# Migrate from the old manual install (tarball in /opt + symlink/PATH entry).
+# /usr/local/bin comes before /usr/bin on PATH, so a leftover symlink would
+# shadow the apt version.
+if [[ -L /usr/local/bin/nvim ]] && [[ "$(readlink /usr/local/bin/nvim)" == /opt/nvim-linux-* ]]; then
+    rm -f /usr/local/bin/nvim
+    info "Removed old /usr/local/bin/nvim symlink"
+fi
+for old in /opt/nvim-linux-x86_64 /opt/nvim-linux-arm64; do
+    if [[ -d "$old" ]]; then
+        rm -rf "$old"
+        info "Removed old manual install: $old"
+    fi
+done
+if [[ -f "$ACTUAL_HOME/.bashrc" ]] && grep -q '/opt/nvim-linux-' "$ACTUAL_HOME/.bashrc"; then
+    sed -i '\#/opt/nvim-linux-#d' "$ACTUAL_HOME/.bashrc"
+    info "Removed stale Neovim PATH line from ~/.bashrc"
+fi
+
+apt-get install -y neovim
+info "$(nvim --version | head -n1)"
+
+# ------------------------------ [4] Oh My Posh -------------------------------
+step "Installing Oh My Posh..."
+curl -fsSL https://ohmyposh.dev/install.sh | bash -s -- -d /usr/local/bin
+
+# The installer runs as root; make sure the user's cache stays writable.
+mkdir -p "$ACTUAL_HOME/.cache/oh-my-posh"
+chown -R "$ACTUAL_USER:$ACTUAL_GROUP" "$ACTUAL_HOME/.cache"
+
+# ------------------------------ [5] chezmoi ----------------------------------
+step "Installing chezmoi..."
+CHEZMOI_BIN="$ACTUAL_HOME/.local/bin/chezmoi"
+if [[ -x "$CHEZMOI_BIN" ]] || as_user bash -c 'command -v chezmoi' >/dev/null 2>&1; then
+    info "chezmoi already installed"
+    command -v chezmoi >/dev/null 2>&1 && CHEZMOI_BIN="$(command -v chezmoi)"
 else
-    echo "Chezmoi already initialized, updating..."
-    sudo -u $ACTUAL_USER $ACTUAL_HOME/.local/bin/chezmoi update
+    as_user bash -c 'set -o pipefail; curl -fsSL get.chezmoi.io | sh -s -- -b "$HOME/.local/bin"'
 fi
 
-# Install TPM (Tmux Plugin Manager)
-echo "[6/9] Installing Tmux Plugin Manager..."
-if [ ! -d "$ACTUAL_HOME/.tmux/plugins/tpm" ]; then
-    sudo -u $ACTUAL_USER git clone https://github.com/tmux-plugins/tpm $ACTUAL_HOME/.tmux/plugins/tpm
+# ------------------------------ [6] dotfiles ---------------------------------
+step "Applying dotfiles with chezmoi..."
+if [[ ! -d "$ACTUAL_HOME/.local/share/chezmoi" ]]; then
+    as_user "$CHEZMOI_BIN" init --apply "$DOTFILES_REPO"
 else
-    echo "TPM already installed, updating..."
-    cd $ACTUAL_HOME/.tmux/plugins/tpm && sudo -u $ACTUAL_USER git pull
-    cd -
+    info "chezmoi already initialized, updating..."
+    as_user "$CHEZMOI_BIN" update
 fi
 
-# Download Miniconda installer
-echo "[7/9] Downloading Miniconda..."
-if [ ! -f "/tmp/Miniconda3-latest-Linux-x86_64.sh" ]; then
-    wget -P /tmp https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh
-fi
-
-# Install Miniconda if not already installed
-echo "[8/9] Installing Miniconda..."
-if [ ! -d "/opt/miniconda3" ]; then
-    bash /tmp/Miniconda3-latest-Linux-x86_64.sh -b -p /opt/miniconda3
-    chown -R $ACTUAL_USER:$ACTUAL_USER /opt/miniconda3
-    sudo -u $ACTUAL_USER /opt/miniconda3/bin/conda init bash
-    # Clean up installer
-    rm -f /tmp/Miniconda3-latest-Linux-x86_64.sh
-    echo "Miniconda installed to /opt/miniconda3 and installer cleaned up"
+# ------------------------------ [7] TPM --------------------------------------
+step "Installing Tmux Plugin Manager..."
+TPM_DIR="$ACTUAL_HOME/.tmux/plugins/tpm"
+if [[ ! -d "$TPM_DIR" ]]; then
+    as_user git clone --depth 1 https://github.com/tmux-plugins/tpm "$TPM_DIR"
 else
-    echo "Miniconda already installed at /opt/miniconda3"
-    # Clean up installer if it exists
-    rm -f /tmp/Miniconda3-latest-Linux-x86_64.sh
+    info "TPM already installed, updating..."
+    as_user git -C "$TPM_DIR" pull --ff-only
 fi
 
-# Finalize
-echo "[9/9] Finalizing setup..."
+# ------------------------------ [8] conda ------------------------------------
+step "Installing ${CONDA_FLAVOR}..."
+if [[ $SKIP_CONDA -eq 1 ]]; then
+    info "Skipping conda (--skip-conda)"
+else
+    case "$CONDA_FLAVOR" in
+        miniconda)
+            CONDA_DIR="/opt/miniconda3"
+            CONDA_URL="https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-${CONDA_ARCH}.sh" ;;
+        miniforge)
+            CONDA_DIR="/opt/miniforge3"
+            CONDA_URL="https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-${CONDA_ARCH}.sh" ;;
+    esac
 
-echo ""
-echo "=== Installation Complete! ==="
-echo ""
-echo "IMPORTANT: Run this command to apply PATH changes:"
-echo "  source ~/.bashrc"
-echo ""
-echo "Or simply start a new shell session."
-echo ""
-echo "After sourcing, verify installations:"
-echo "  nvim --version"
-echo "  tmux -V"
-echo "  oh-my-posh --version"
-echo "  chezmoi --version"
-echo ""
-echo "Next steps:"
-echo "  - Open tmux and press 'prefix + I' to install tmux plugins"
-echo "  - Run 'nvim' to let lazy.nvim install plugins"
-echo ""
+    if [[ -x "$CONDA_DIR/bin/conda" ]]; then
+        info "Already installed at $CONDA_DIR"
+    else
+        curl -fL --progress-bar -o "$WORKDIR/conda-installer.sh" "$CONDA_URL"
+        bash "$WORKDIR/conda-installer.sh" -b -p "$CONDA_DIR"
+        chown -R "$ACTUAL_USER:$ACTUAL_GROUP" "$CONDA_DIR"
+        info "Installed to $CONDA_DIR"
+    fi
 
+    as_user "$CONDA_DIR/bin/conda" init bash
+    # Keep new shells fast and clean; run `conda activate` when you need an env.
+    as_user "$CONDA_DIR/bin/conda" config --set auto_activate_base false
+fi
+
+# ------------------------------ [9] plugins ----------------------------------
+step "Pre-installing tmux and Neovim plugins..."
+if [[ $SKIP_PLUGINS -eq 1 ]]; then
+    info "Skipping plugins (--skip-plugins)"
+else
+    if [[ -x "$TPM_DIR/bin/install_plugins" ]] \
+        && [[ -e "$ACTUAL_HOME/.tmux.conf" || -e "$ACTUAL_HOME/.config/tmux/tmux.conf" ]]; then
+        as_user "$TPM_DIR/bin/install_plugins" || warn "TPM plugin install failed; press 'prefix + I' inside tmux."
+    else
+        info "No tmux config found; skipping TPM plugin install"
+    fi
+
+    if [[ -d "$ACTUAL_HOME/.config/nvim" ]]; then
+        as_user timeout 300 nvim --headless "+Lazy! sync" +qa \
+            || warn "Neovim plugin sync failed or timed out; run 'nvim' once to finish."
+        echo
+    else
+        info "No ~/.config/nvim found; skipping lazy.nvim sync"
+    fi
+fi
+
+# ------------------------------ [10] finalize --------------------------------
+step "Finalizing setup..."
+chown "$ACTUAL_USER:$ACTUAL_GROUP" "$LOG_FILE" 2>/dev/null || true
+
+cat <<EOF
+
+=== Installation Complete! ===
+
+Start a new shell (or run: exec bash -l) to pick up any shell-config changes.
+
+Verify:
+  nvim --version | head -n1
+  tmux -V
+  oh-my-posh --version
+  chezmoi --version
+  conda --version        # if installed
+
+Notes:
+  - Fonts: Oh My Posh icons need a Nerd Font set in *Windows Terminal*, not in WSL.
+  - Conda: the 'defaults' channels may require accepting Anaconda's Terms of
+    Service ('conda tos accept' on recent versions). To avoid that, re-run with
+    --conda-flavor miniforge (conda-forge only).
+  - If tmux plugins didn't install: open tmux and press 'prefix + I'.
+  - Full log: $LOG_FILE
+EOF
