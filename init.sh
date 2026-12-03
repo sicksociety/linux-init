@@ -56,7 +56,12 @@ DOTFILES_REPO="https://github.com/sicksociety/dotfiles.git"
 #   "cargo|eza"
 #   "cmd|starship|starship|curl -fsSL https://starship.rs/install.sh | sh -s -- -y -b \"\$HOME/.local/bin\""
 DEPENDENCIES=(
-  # "apt|htop"
+  "apt|btop"
+  "apt|tealdeer"
+  "apt|7zip"
+  "apt|bind9-dnsutils"
+  "apt|bat"
+
 )
 
 usage() { sed -n '2,/^# ====.*$/{/^# ====/!p}' "$0" | sed 's/^# \{0,1\}//'; }
